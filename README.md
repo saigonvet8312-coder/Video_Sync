@@ -23,8 +23,11 @@ Với cả hai cách trên, bấm "Kiểm tra / tạo timeline" để xem bảng
 | Video dọc | 1080 × 1920 |
 | Tốc độ khung hình | 30 FPS |
 
-Hiệu ứng trong JSON: `none`, `zoom_in`, `zoom_out`, `pan_left`, `pan_right`, `pan_up`, `pan_down`, `fade`, hoặc kết hợp một chuyển động với fade, ví dụ `zoom_in+fade`. Fade làm cảnh sáng dần từ đen ở đầu và tối dần ở cuối (tối đa 0.4 giây, không quá 1/3 thời lượng cảnh), nên không làm lệch timeline. Có thêm độ phân giải 1280×720.
+Hiệu ứng trong JSON: `none`, `zoom_in`, `zoom_out`, `pan_left`, `pan_right`, `pan_up`, `pan_down`, `fade`, hoặc kết hợp một chuyển động với fade, ví dụ `zoom_in+fade`. Fade là chuyển cảnh mờ chồng (crossfade) 0.4 giây, không có nháy đen: ảnh cũ nhạt dần trong lúc ảnh mới hiện dần, chính giữa lúc chuyển là mốc đổi ảnh nên timeline và giọng đọc không lệch. Ranh giới nào có một trong hai cảnh gắn `fade` thì được làm mờ, các ranh giới khác cắt thẳng. Cảnh đầu và cảnh cuối của video không bị mờ từ/về màu đen. Có thêm độ phân giải 1280×720.
 SRT cũng dùng để chèn phụ đề vào video (tùy chọn). Có hai nút xuất: "Xuất MP4 có âm thanh" và "Xuất MP4 không âm thanh" (vẫn cần file giọng đọc để tính thời lượng timeline). Nút "Tải video MP4 về máy" sáng lên sau khi xuất xong và tải thẳng về máy.
 
 ## Test
 test.zip, test.mp3, scenes.json (chế độ JSON) hoặc test.srt + script.txt (chế độ tự tạo) tạo video 4 giây với ảnh màu và âm thanh thử, không phải lời thoại thật. test_output.mp4 là kết quả render JSON. Đã render và kiểm tra trong môi trường Linux: tự tạo timeline từ SRT + script, WAV, fade, ngang và dọc, chèn phụ đề. Chưa chạy trên Colab/Windows, chưa thử video dài.
+
+## Tốc độ xuất
+Ô "Tốc độ / chất lượng": Nhanh (mặc định), Cân bằng, Đẹp (chậm). Các cảnh được dựng song song theo số lõi CPU. Không bật crossfade và không chèn phụ đề thì video ghép thẳng không mã hoá lại nên nhanh nhất; bật crossfade hoặc phụ đề thì mã hoá một lượt cuối.

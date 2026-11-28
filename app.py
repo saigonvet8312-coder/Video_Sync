@@ -1,4 +1,5 @@
-import json, re, zipfile, tempfile, subprocess, unicodedata
+import json, os, re, zipfile, tempfile, subprocess, unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from bisect import bisect_left, bisect_right
 from decimal import Decimal, ROUND_HALF_UP
@@ -12,12 +13,15 @@ MOTIONS = ('none', 'zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pa
 CYCLE = ('zoom_in', 'pan_right', 'zoom_out', 'pan_left', 'pan_up', 'pan_down')
 MS = Decimal('0.001')
 MIN_SCENE = Decimal('0.2')
+QUALITY = {'fast': ('ultrafast', 23), 'balanced': ('veryfast', 21), 'best': ('medium', 18)}
+DISSOLVE = 12  # khung hình (0.4 giây) của chuyển cảnh mờ chồng
 SNAP = Decimal('0.25')
 NAME_TIME = re.compile(r'g\d+[-_](\d+)_(\d+)_(\d+)[-_](\d+)_(\d+)_(\d+)')  # g001-0_0_0-0_0_3 (giờ_phút_giây bắt đầu - kết thúc)
 
 
 def run(*args, cwd=None):
-    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', *map(str, args)], check=True, cwd=cwd)
+    r = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', *map(str, args)], cwd=cwd, stderr=subprocess.PIPE, text=True, errors='replace')
+    if r.returncode: raise RuntimeError('ffmpeg lỗi: ' + r.stderr.strip()[-400:])
 
 
 def seconds(s):
@@ -225,51 +229,79 @@ def preview(z, folder, j, a, srt, script, effect, fade):
         return [], str(e), None
 
 
-def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress(), audio=True):
-    try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, audio)
+def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', quality='fast', progress=gr.Progress(), audio=True):
+    try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress, audio)
     except Exception as e: raise gr.Error(f'Không xuất được video: {e}')
     return out, gr.update(value=out, interactive=True)
 
 
-def render_audio(z, folder, j, a, srt, script, effect, fade, burn, res, progress=gr.Progress()):
-    return render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, True)
+def render_audio(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress=gr.Progress()):
+    return render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress, True)
 
 
-def render_silent(z, folder, j, a, srt, script, effect, fade, burn, res, progress=gr.Progress()):
-    return render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, False)
+def render_silent(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress=gr.Progress()):
+    return render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress, False)
 
 
-def _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, audio):
+def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, progress, audio):
     z = folder or z
     _, items, names, _, _, _ = plan(z, j, a, srt, script, effect, fade)
-    w, h = map(int, res.split('x')); root = Path(tempfile.mkdtemp(prefix='videosync_')); clips = []; a = Path(a).resolve()
+    if burn and not srt: raise ValueError('Cần SRT để chèn phụ đề')
+    w, h = map(int, res.split('x')); root = Path(tempfile.mkdtemp(prefix='videosync_')); a = Path(a).resolve()
+    preset, crf = QUALITY.get(quality, QUALITY['fast']); n = len(items)
+    flags = [parse_effect(fx)[1] for _, _, fx in items]
+    starts = [sum(f for _, f, _ in items[:i]) for i in range(n)]
+    hb = [0] * n  # nửa độ rộng chuyển cảnh mờ chồng tại ranh giới trước cảnh i (0 = cắt thẳng)
+    for i in range(1, n):
+        if flags[i - 1] or flags[i]: hb[i] = min(DISSOLVE // 2, items[i - 1][1] // 4, items[i][1] // 4)
+    dissolve = any(hb); direct = not dissolve and not burn  # direct: clip chính là sản phẩm cuối nên dùng chất lượng đã chọn
+    cp, cc = (preset, crf) if direct else ('ultrafast', 16)
+    cpus = os.cpu_count() or 2; workers = max(1, min(cpus, 4)); threads = max(1, cpus // workers)
+    srcs = []
     with (nullcontext() if isinstance(z, (list, tuple)) else zipfile.ZipFile(z)) as archive:
-        for i, (n, frames, fx) in enumerate(items):
-            progress(i / len(items), desc=f'Cảnh {i + 1}/{len(items)}')
-            src = root / f'img{i}{Path(n).suffix}'; src.write_bytes(Path(names[n]).read_bytes() if archive is None else archive.read(names[n])); out = root / f'clip{i}.mp4'
-            motion, fading = parse_effect(fx)
-            base = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
-            if motion == 'none': vf = base + f',fps={FPS}'
-            else:
-                t = f'on/{max(1, frames - 1)}'
-                zoom = {'zoom_in': f'1+0.12*{t}', 'zoom_out': f'1.12-0.12*{t}'}.get(motion, '1.12')
-                x = {'pan_left': f'(iw-iw/zoom)*(1-{t})', 'pan_right': f'(iw-iw/zoom)*{t}'}.get(motion, '(iw-iw/zoom)/2')
-                y = {'pan_up': f'(ih-ih/zoom)*(1-{t})', 'pan_down': f'(ih-ih/zoom)*{t}'}.get(motion, '(ih-ih/zoom)/2')
-                vf = base + f",scale={w * 2}:{h * 2},zoompan=z='{zoom}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={FPS}"
-            if fading:
-                d = min(0.4, frames / FPS / 3); vf += f',fade=t=in:st=0:d={d:.3f},fade=t=out:st={frames / FPS - d:.3f}:d={d:.3f}'
-            run('-loop', '1', '-i', src, '-vf', vf, '-frames:v', frames, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 20, '-pix_fmt', 'yuv420p', '-threads', 2, out); clips.append(out)
-    listing = root / 'concat.txt'; listing.write_text(''.join(f"file '{p.name}'\n" for p in clips)); output = root / 'output.mp4'
-    args = ['-f', 'concat', '-safe', '0', '-i', listing]
-    args += ['-i', a, '-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-an']
-    if burn:
-        if not srt: raise ValueError('Cần SRT để chèn phụ đề')
-        (root / 'subtitle.srt').write_bytes(Path(srt).read_bytes())
-        args += ['-vf', 'subtitles=subtitle.srt', '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2']
-    else: args += ['-c:v', 'copy']
-    run(*args, *(['-c:a', 'aac', '-b:a', '192k', '-shortest'] if audio else []), '-movflags', '+faststart', output, cwd=root)
-    for p in clips: p.unlink()
-    for p in root.glob('img*'): p.unlink()
+        for i, (nm, _, _) in enumerate(items):
+            src = root / f'img{i}{Path(nm).suffix}'
+            src.write_bytes(Path(names[nm]).read_bytes() if archive is None else archive.read(names[nm])); srcs.append(src)
+
+    def make_clip(i):
+        _, frames, fx = items[i]; motion, _ = parse_effect(fx)
+        pre = hb[i]; post = hb[i + 1] if i + 1 < n else 0; total = pre + frames + post; out = root / f'clip{i}.mp4'
+        vf = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
+        if motion == 'none': vf += f',fps={FPS}'
+        else:
+            t = f'clip((on-{pre})/{max(1, frames - 1)},0,1)'
+            zoom = {'zoom_in': f'1+0.12*{t}', 'zoom_out': f'1.12-0.12*{t}'}.get(motion, '1.12')
+            x = {'pan_left': f'(iw-iw/zoom)*(1-{t})', 'pan_right': f'(iw-iw/zoom)*{t}'}.get(motion, '(iw-iw/zoom)/2')
+            y = {'pan_up': f'(ih-ih/zoom)*(1-{t})', 'pan_down': f'(ih-ih/zoom)*{t}'}.get(motion, '(ih-ih/zoom)/2')
+            vf += f",scale={w * 2}:{h * 2},zoompan=z='{zoom}':x='{x}':y='{y}':d={total}:s={w}x{h}:fps={FPS}"
+        run('-loop', '1', '-i', srcs[i], '-vf', vf, '-frames:v', total, '-an', '-c:v', 'libx264', '-preset', cp, '-crf', cc, '-pix_fmt', 'yuv420p', '-threads', threads, out)
+        return i, out
+
+    clips = [None] * n
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(make_clip, i) for i in range(n)]
+        for done, fut in enumerate(as_completed(futures), 1):
+            i, clips[i] = fut.result(); progress(done / n, desc=f'Đã xong {done}/{n} cảnh')
+    if burn: (root / 'subtitle.srt').write_bytes(Path(srt).read_bytes())
+    enc = ['-c:v', 'libx264', '-preset', preset, '-crf', crf, '-pix_fmt', 'yuv420p']; output = root / 'output.mp4'
+    tail = ['-c:a', 'aac', '-b:a', '192k', '-shortest'] if audio else []
+    if dissolve:  # một lượt mã hoá: chuyển cảnh mờ chồng (xfade) + phụ đề + âm thanh
+        parts = [f'[{k}:v]fps={FPS},settb=AVTB,setsar=1[v{k}]' for k in range(n)]; acc = 'v0'
+        for k in range(1, n):
+            if hb[k]: parts.append(f'[{acc}][v{k}]xfade=transition=fade:duration={2 * hb[k] / FPS:.4f}:offset={(starts[k] - hb[k]) / FPS:.4f},settb=AVTB[a{k}]')
+            else: parts.append(f'[{acc}][v{k}]concat=n=2:v=1:a=0,settb=AVTB[a{k}]')
+            acc = f'a{k}'
+        if burn: parts.append(f'[{acc}]subtitles=subtitle.srt[vout]'); acc = 'vout'
+        args = [x for c in clips for x in ('-i', c)] + (['-i', a] if audio else [])
+        args += ['-filter_complex', ';'.join(parts), '-map', f'[{acc}]'] + (['-map', f'{n}:a:0'] if audio else ['-an'])
+        run(*args, *enc, *tail, '-movflags', '+faststart', output, cwd=root)
+    else:
+        listing = root / 'concat.txt'; listing.write_text(''.join(f"file '{p.name}'\n" for p in clips))
+        args = ['-f', 'concat', '-safe', '0', '-i', listing]
+        args += ['-i', a, '-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-an']
+        args += ['-vf', 'subtitles=subtitle.srt', *enc] if burn else ['-c:v', 'copy']
+        run(*args, *tail, '-movflags', '+faststart', output, cwd=root)
+    for p in clips + srcs: p.unlink()
     return str(output)
 
 
@@ -281,16 +313,16 @@ def build():
             j = gr.File(label='scenes.json (tùy chọn)', file_types=['.json']); s = gr.File(label='SRT', file_types=['.srt']); sc = gr.File(label='script.txt (tùy chọn)', file_types=['.txt'])
         with gr.Row():
             effect = gr.Dropdown([('Không', 'none'), ('Zoom vào', 'zoom_in'), ('Zoom ra', 'zoom_out'), ('Pan trái', 'pan_left'), ('Pan phải', 'pan_right'), ('Pan lên', 'pan_up'), ('Pan xuống', 'pan_down'), ('Xoay vòng', 'xoay_vong')], value='xoay_vong', label='Hiệu ứng (khi tự tạo từ SRT)')
-            fade = gr.Checkbox(value=True, label='Fade giữa các cảnh (khi tự tạo từ SRT)')
+            fade = gr.Checkbox(value=False, label='Chuyển cảnh mờ chồng (crossfade, không nháy đen) — khi tự tạo từ SRT')
         check = gr.Button('Kiểm tra / tạo timeline'); status = gr.Textbox(label='Kết quả'); gen = gr.File(label='scenes.json tự tạo')
         table = gr.Dataframe(headers=['Cảnh', 'Ảnh', 'Bắt đầu (s)', 'Kết thúc (s)', 'Thời lượng (s)', 'Hiệu ứng'], interactive=False)
         check.click(preview, [z, folder, j, a, s, sc, effect, fade], [table, status, gen])
-        res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
+        res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); quality = gr.Dropdown([('Nhanh', 'fast'), ('Cân bằng', 'balanced'), ('Đẹp (chậm)', 'best')], value='fast', label='Tốc độ / chất lượng'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
         with gr.Row():
             go = gr.Button('Xuất MP4 có âm thanh', variant='primary'); go2 = gr.Button('Xuất MP4 không âm thanh', variant='secondary')
         player = gr.Video(label='Xem video'); output = gr.DownloadButton('Tải video MP4 về máy', variant='primary', interactive=False)
-        go.click(render_audio, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
-        go2.click(render_silent, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
+        go.click(render_audio, [z, folder, j, a, s, sc, effect, fade, burn, res, quality], [player, output])
+        go2.click(render_silent, [z, folder, j, a, s, sc, effect, fade, burn, res, quality], [player, output])
     return demo
 
 
