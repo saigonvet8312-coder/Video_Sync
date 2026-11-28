@@ -228,7 +228,7 @@ def preview(z, folder, j, a, srt, script, effect, fade):
 def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress(), audio=True):
     try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, audio)
     except Exception as e: raise gr.Error(f'Không xuất được video: {e}')
-    return out, out
+    return out, gr.update(value=out, interactive=True)
 
 
 def render_audio(z, folder, j, a, srt, script, effect, fade, burn, res, progress=gr.Progress()):
@@ -288,7 +288,7 @@ def build():
         res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
         with gr.Row():
             go = gr.Button('Xuất MP4 có âm thanh', variant='primary'); go2 = gr.Button('Xuất MP4 không âm thanh', variant='secondary')
-        player = gr.Video(label='Xem video'); output = gr.File(label='Tải video MP4 về')
+        player = gr.Video(label='Xem video'); output = gr.DownloadButton('Tải video MP4 về máy', variant='primary', interactive=False)
         go.click(render_audio, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
         go2.click(render_silent, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
     return demo
