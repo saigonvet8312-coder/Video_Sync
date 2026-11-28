@@ -7,7 +7,7 @@ images.zip + voice (MP3/WAV) + subtitle.srt + script.txt → Python đọc SRT, 
 
 ## Hai cách tạo timeline
 1. **Tự động (SRT + script.txt):** mỗi ảnh ứng với một đoạn kịch bản. Ảnh được xếp theo tên (g1, g2, … g10 theo số). Script chia đoạn theo dòng trống; nếu không khớp số ảnh thì chia theo từng dòng. Chương trình so khớp từ trong script với từ trong SRT để tìm mốc đổi ảnh (lệch chữ nhẹ vẫn chạy), bám sát mốc câu của SRT khi gần, làm tròn theo frame 30 FPS. Bấm "Kiểm tra / tạo timeline" để xem bảng và tải `scenes.json` tự tạo về chỉnh tay nếu cần.
-2. **Thủ công (scenes.json):** nếu có file JSON thì dùng JSON, bỏ qua SRT/script. JSON là danh sách cảnh theo thứ tự, start/end dạng HH:MM:SS.mmm hoặc số giây. Cảnh đầu bắt đầu 0, các cảnh nối liền, cảnh cuối khớp âm thanh trong 0.1 giây. Tên ảnh phải khớp JSON; tên g001_HH-MM-SS-mmm_HH-MM-SS-mmm.png được kiểm tra chéo. Ảnh ZIP có thể nằm trong thư mục con, không trùng basename.
+2. **Thủ công (scenes.json):** nếu có file JSON thì dùng JSON, bỏ qua SRT/script. JSON là danh sách cảnh theo thứ tự, start/end dạng HH:MM:SS.mmm hoặc số giây. Cảnh đầu bắt đầu 0, các cảnh nối liền (khe hở giữa hai cảnh được tự nối: ảnh trước giữ đến khi cảnh sau bắt đầu; chồng lấn thì báo lỗi), cảnh cuối khớp âm thanh trong 0.1 giây. Tên ảnh phải khớp JSON; tên g001_HH-MM-SS-mmm_HH-MM-SS-mmm.png được kiểm tra chéo. Ảnh ZIP có thể nằm trong thư mục con, không trùng basename.
 
 ## Hỗ trợ
 | Chức năng | Hỗ trợ |

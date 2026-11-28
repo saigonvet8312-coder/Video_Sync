@@ -145,6 +145,10 @@ def plan(z, j, a, srt=None, script=None, effect='none', fade=False):
     elif srt and script: scenes = auto_scenes(names, srt, script, total, effect, fade); auto = True
     else: raise ValueError('Cần scenes.json, hoặc cả SRT + script.txt để tự tạo timeline')
     if not isinstance(scenes, list) or not scenes: raise ValueError('JSON phải là danh sách cảnh')
+    for cur, nxt in zip(scenes, scenes[1:]):  # khe hở giữa hai cảnh: giữ ảnh trước đến lúc cảnh sau bắt đầu
+        try: e, s2 = seconds(cur['end']), seconds(nxt['start'])
+        except (KeyError, ValueError, TypeError): continue
+        if s2 > e: cur['end'] = fmt(s2)
     rows, items = [], []; prev = Decimal(0); ids = set(); used = set()
     for s in scenes:
         for k in ('scene', 'image', 'start', 'end'):
