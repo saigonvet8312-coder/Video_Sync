@@ -24,7 +24,7 @@ Với cả hai cách trên, bấm "Kiểm tra / tạo timeline" để xem bảng
 | Tốc độ khung hình | 30 FPS |
 
 Hiệu ứng trong JSON: `none`, `zoom_in`, `zoom_out`, `pan_left`, `pan_right`, `pan_up`, `pan_down`, `fade`, hoặc kết hợp một chuyển động với fade, ví dụ `zoom_in+fade`. Fade làm cảnh sáng dần từ đen ở đầu và tối dần ở cuối (tối đa 0.4 giây, không quá 1/3 thời lượng cảnh), nên không làm lệch timeline. Có thêm độ phân giải 1280×720.
-SRT cũng dùng để chèn phụ đề vào video (tùy chọn).
+SRT cũng dùng để chèn phụ đề vào video (tùy chọn). Có hai nút xuất: "Xuất MP4 có âm thanh" và "Xuất MP4 không âm thanh" (vẫn cần file giọng đọc để tính thời lượng timeline).
 
 ## Test
 test.zip, test.mp3, scenes.json (chế độ JSON) hoặc test.srt + script.txt (chế độ tự tạo) tạo video 4 giây với ảnh màu và âm thanh thử, không phải lời thoại thật. test_output.mp4 là kết quả render JSON. Đã render và kiểm tra trong môi trường Linux: tự tạo timeline từ SRT + script, WAV, fade, ngang và dọc, chèn phụ đề. Chưa chạy trên Colab/Windows, chưa thử video dài.

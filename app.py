@@ -225,13 +225,21 @@ def preview(z, folder, j, a, srt, script, effect, fade):
         return [], str(e), None
 
 
-def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress()):
-    try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress)
+def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress(), audio=True):
+    try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, audio)
     except Exception as e: raise gr.Error(f'Không xuất được video: {e}')
     return out, out
 
 
-def _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress):
+def render_audio(z, folder, j, a, srt, script, effect, fade, burn, res, progress=gr.Progress()):
+    return render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, True)
+
+
+def render_silent(z, folder, j, a, srt, script, effect, fade, burn, res, progress=gr.Progress()):
+    return render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, False)
+
+
+def _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress, audio):
     z = folder or z
     _, items, names, _, _, _ = plan(z, j, a, srt, script, effect, fade)
     w, h = map(int, res.split('x')); root = Path(tempfile.mkdtemp(prefix='videosync_')); clips = []; a = Path(a).resolve()
@@ -252,13 +260,14 @@ def _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress):
                 d = min(0.4, frames / FPS / 3); vf += f',fade=t=in:st=0:d={d:.3f},fade=t=out:st={frames / FPS - d:.3f}:d={d:.3f}'
             run('-loop', '1', '-i', src, '-vf', vf, '-frames:v', frames, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 20, '-pix_fmt', 'yuv420p', '-threads', 2, out); clips.append(out)
     listing = root / 'concat.txt'; listing.write_text(''.join(f"file '{p.name}'\n" for p in clips)); output = root / 'output.mp4'
-    args = ['-f', 'concat', '-safe', '0', '-i', listing, '-i', a, '-map', '0:v:0', '-map', '1:a:0']
+    args = ['-f', 'concat', '-safe', '0', '-i', listing]
+    args += ['-i', a, '-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-an']
     if burn:
         if not srt: raise ValueError('Cần SRT để chèn phụ đề')
         (root / 'subtitle.srt').write_bytes(Path(srt).read_bytes())
         args += ['-vf', 'subtitles=subtitle.srt', '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2']
     else: args += ['-c:v', 'copy']
-    run(*args, '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', output, cwd=root)
+    run(*args, *(['-c:a', 'aac', '-b:a', '192k', '-shortest'] if audio else []), '-movflags', '+faststart', output, cwd=root)
     for p in clips: p.unlink()
     for p in root.glob('img*'): p.unlink()
     return str(output)
@@ -277,8 +286,11 @@ def build():
         table = gr.Dataframe(headers=['Cảnh', 'Ảnh', 'Bắt đầu (s)', 'Kết thúc (s)', 'Thời lượng (s)', 'Hiệu ứng'], interactive=False)
         check.click(preview, [z, folder, j, a, s, sc, effect, fade], [table, status, gen])
         res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
-        go = gr.Button('Xuất MP4', variant='primary'); player = gr.Video(label='Xem video'); output = gr.File(label='Tải video MP4 về')
-        go.click(render, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
+        with gr.Row():
+            go = gr.Button('Xuất MP4 có âm thanh', variant='primary'); go2 = gr.Button('Xuất MP4 không âm thanh', variant='secondary')
+        player = gr.Video(label='Xem video'); output = gr.File(label='Tải video MP4 về')
+        go.click(render_audio, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
+        go2.click(render_silent, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
     return demo
 
 
