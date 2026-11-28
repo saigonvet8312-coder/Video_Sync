@@ -7,8 +7,8 @@ import gradio as gr
 
 FPS = 30
 IMG_EXT = ('.png', '.jpg', '.jpeg', '.webp')
-MOTIONS = ('none', 'zoom_in', 'zoom_out', 'pan_left', 'pan_right')
-CYCLE = ('zoom_in', 'pan_right', 'zoom_out', 'pan_left')
+MOTIONS = ('none', 'zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pan_down')
+CYCLE = ('zoom_in', 'pan_right', 'zoom_out', 'pan_left', 'pan_up', 'pan_down')
 MS = Decimal('0.001')
 MIN_SCENE = Decimal('0.2')
 SNAP = Decimal('0.25')
@@ -132,7 +132,7 @@ def auto_scenes(names, srt, script, total, effect, fade):
             raise ValueError(f'Đoạn {k} (ảnh {imgs[k - 1]}) chỉ dài {bounds[k] - bounds[k - 1]}s — kiểm tra lại kịch bản/SRT')
     scenes = []
     for i, n in enumerate(imgs):
-        fx = CYCLE[i % 4] if effect == 'xoay_vong' else effect
+        fx = CYCLE[i % len(CYCLE)] if effect == 'xoay_vong' else effect
         if fade: fx = 'fade' if fx == 'none' else fx + '+fade'
         scenes.append({'scene': i + 1, 'image': n, 'start': fmt(bounds[i]), 'end': fmt(bounds[i + 1]), 'text': ' '.join(segs[i].split()), 'effect': fx})
     return scenes
@@ -195,7 +195,8 @@ def render(z, j, a, srt=None, script=None, effect='none', fade=False, burn=False
                 t = f'on/{max(1, frames - 1)}'
                 zoom = {'zoom_in': f'1+0.12*{t}', 'zoom_out': f'1.12-0.12*{t}'}.get(motion, '1.12')
                 x = {'pan_left': f'(iw-iw/zoom)*(1-{t})', 'pan_right': f'(iw-iw/zoom)*{t}'}.get(motion, '(iw-iw/zoom)/2')
-                vf = base + f",scale={w * 2}:{h * 2},zoompan=z='{zoom}':x='{x}':y='(ih-ih/zoom)/2':d={frames}:s={w}x{h}:fps={FPS}"
+                y = {'pan_up': f'(ih-ih/zoom)*(1-{t})', 'pan_down': f'(ih-ih/zoom)*{t}'}.get(motion, '(ih-ih/zoom)/2')
+                vf = base + f",scale={w * 2}:{h * 2},zoompan=z='{zoom}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={FPS}"
             if fading:
                 d = min(0.4, frames / FPS / 3); vf += f',fade=t=in:st=0:d={d:.3f},fade=t=out:st={frames / FPS - d:.3f}:d={d:.3f}'
             run('-loop', '1', '-i', src, '-vf', vf, '-frames:v', frames, '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', 20, '-pix_fmt', 'yuv420p', '-threads', 2, out); clips.append(out)
@@ -219,7 +220,7 @@ def build():
             z = gr.File(label='Ảnh ZIP', file_types=['.zip']); a = gr.File(label='Giọng đọc (MP3/WAV)', file_types=['.mp3', '.wav'])
             j = gr.File(label='scenes.json (tùy chọn)', file_types=['.json']); s = gr.File(label='SRT', file_types=['.srt']); sc = gr.File(label='script.txt', file_types=['.txt'])
         with gr.Row():
-            effect = gr.Dropdown([('Không', 'none'), ('Zoom vào', 'zoom_in'), ('Zoom ra', 'zoom_out'), ('Pan trái', 'pan_left'), ('Pan phải', 'pan_right'), ('Xoay vòng', 'xoay_vong')], value='xoay_vong', label='Hiệu ứng (khi tự tạo từ SRT + script)')
+            effect = gr.Dropdown([('Không', 'none'), ('Zoom vào', 'zoom_in'), ('Zoom ra', 'zoom_out'), ('Pan trái', 'pan_left'), ('Pan phải', 'pan_right'), ('Pan lên', 'pan_up'), ('Pan xuống', 'pan_down'), ('Xoay vòng', 'xoay_vong')], value='xoay_vong', label='Hiệu ứng (khi tự tạo từ SRT + script)')
             fade = gr.Checkbox(value=True, label='Fade giữa các cảnh (khi tự tạo từ SRT + script)')
         check = gr.Button('Kiểm tra / tạo timeline'); status = gr.Textbox(label='Kết quả'); gen = gr.File(label='scenes.json tự tạo')
         table = gr.Dataframe(headers=['Cảnh', 'Ảnh', 'Bắt đầu (s)', 'Kết thúc (s)', 'Thời lượng (s)', 'Hiệu ứng'], interactive=False)
