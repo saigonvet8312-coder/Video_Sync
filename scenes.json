@@ -1,0 +1,4 @@
+[
+ {"scene":1,"image":"g001_00-00-00-000_00-00-02-000.png","start":"00:00:00.000","end":"00:00:02.000","text":"Cảnh đầu","prompt":"A village","effect":"zoom_in+fade"},
+ {"scene":2,"image":"g002.png","start":"00:00:02.000","end":"00:00:04.000","text":"Cảnh tiếp","prompt":"A castle","effect":"pan_left+fade"}
+]
