@@ -3,11 +3,14 @@ Windows: cài Python 3.11+ và FFmpeg (ffmpeg, ffprobe trong PATH). Mở termina
 Colab: đưa mã nguồn lên GitHub (repo `Video_Sync`), mở `Steven_Video_Sync_Colab.ipynb` từ GitHub trong Colab, chạy 2 ô theo thứ tự và mở link `gradio.live` được in ra. Link Gradio share là link công khai có thời hạn; không chia sẻ link hoặc upload nội dung nhạy cảm.
 
 ## Luồng làm việc
-images.zip + voice (MP3/WAV) + subtitle.srt + script.txt → Python đọc SRT, đối chiếu kịch bản, tính thời gian hiển thị từng ảnh → FFmpeg (hiệu ứng, chuyển cảnh, ghép âm thanh) → MP4.
+images.zip (hoặc thư mục ảnh) + voice (MP3/WAV) + subtitle.srt (+ script.txt, tùy chọn) → Python đọc SRT, đối chiếu kịch bản, tính thời gian hiển thị từng ảnh → FFmpeg (hiệu ứng, chuyển cảnh, ghép âm thanh) → MP4.
 
-## Hai cách tạo timeline
-1. **Tự động (SRT + script.txt):** mỗi ảnh ứng với một đoạn kịch bản. Ảnh được xếp theo tên (g1, g2, … g10 theo số). Script chia đoạn theo dòng trống; nếu không khớp số ảnh thì chia theo từng dòng. Chương trình so khớp từ trong script với từ trong SRT để tìm mốc đổi ảnh (lệch chữ nhẹ vẫn chạy), bám sát mốc câu của SRT khi gần, làm tròn theo frame 30 FPS. Bấm "Kiểm tra / tạo timeline" để xem bảng và tải `scenes.json` tự tạo về chỉnh tay nếu cần.
-2. **Thủ công (scenes.json):** nếu có file JSON thì dùng JSON, bỏ qua SRT/script. JSON là danh sách cảnh theo thứ tự, start/end dạng HH:MM:SS.mmm hoặc số giây. Cảnh đầu bắt đầu 0, các cảnh nối liền (khe hở giữa hai cảnh được tự nối: ảnh trước giữ đến khi cảnh sau bắt đầu; chồng lấn thì báo lỗi), cảnh cuối khớp âm thanh trong 0.1 giây. Tên ảnh phải khớp JSON; tên g001_HH-MM-SS-mmm_HH-MM-SS-mmm.png được kiểm tra chéo. Ảnh ZIP có thể nằm trong thư mục con, không trùng basename.
+## Cách tạo timeline
+Ảnh đưa vào bằng file ZIP hoặc chọn cả thư mục ảnh (ô "hoặc Thư mục ảnh"). Ảnh được xếp theo tên (g1, g2, … g10 theo số).
+1. **Tự động từ SRT (không cần script.txt):** nếu tên ảnh có dạng `g001-0_0_0-0_0_3.png` (giờ_phút_giây bắt đầu - kết thúc), chương trình lấy mốc đổi ảnh từ tên ảnh rồi bám vào câu SRT bắt đầu ở giây đó. Nếu tên ảnh không theo dạng này nhưng số ảnh bằng số câu SRT thì mỗi ảnh ứng với một câu SRT. Còn lại thì báo lỗi kèm số liệu.
+2. **Tự động từ SRT + script.txt:** mỗi ảnh ứng với một đoạn kịch bản (chia theo dòng trống, hoặc theo từng dòng nếu không khớp số ảnh). Chương trình so khớp từ trong script với từ trong SRT để tìm mốc đổi ảnh, lệch chữ nhẹ vẫn chạy.
+Với cả hai cách trên, bấm "Kiểm tra / tạo timeline" để xem bảng và tải `scenes.json` tự tạo về chỉnh tay nếu cần.
+3. **Thủ công (scenes.json):** nếu có file JSON thì dùng JSON, bỏ qua SRT/script. JSON là danh sách cảnh theo thứ tự, start/end dạng HH:MM:SS.mmm hoặc số giây. Cảnh đầu bắt đầu 0, các cảnh nối liền (khe hở giữa hai cảnh được tự nối: ảnh trước giữ đến khi cảnh sau bắt đầu; chồng lấn thì báo lỗi), cảnh cuối khớp âm thanh trong 0.1 giây. Tên ảnh phải khớp JSON; tên g001_HH-MM-SS-mmm_HH-MM-SS-mmm.png được kiểm tra chéo. Ảnh ZIP có thể nằm trong thư mục con, không trùng basename.
 
 ## Hỗ trợ
 | Chức năng | Hỗ trợ |

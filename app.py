@@ -1,4 +1,5 @@
 import json, re, zipfile, tempfile, subprocess, unicodedata
+from contextlib import nullcontext
 from bisect import bisect_left, bisect_right
 from decimal import Decimal, ROUND_HALF_UP
 from difflib import SequenceMatcher
@@ -12,6 +13,7 @@ CYCLE = ('zoom_in', 'pan_right', 'zoom_out', 'pan_left', 'pan_up', 'pan_down')
 MS = Decimal('0.001')
 MIN_SCENE = Decimal('0.2')
 SNAP = Decimal('0.25')
+NAME_TIME = re.compile(r'g\d+[-_](\d+)_(\d+)_(\d+)[-_](\d+)_(\d+)_(\d+)')  # g001-0_0_0-0_0_3 (giờ_phút_giây bắt đầu - kết thúc)
 
 
 def run(*args, cwd=None):
@@ -54,6 +56,13 @@ def parse_effect(effect):
 
 def read_names(z):
     names = {}
+    if isinstance(z, (list, tuple)):  # thư mục ảnh: danh sách đường dẫn file
+        for p in z:
+            p = str(getattr(p, 'name', p)); n = Path(p).name
+            if n.startswith('.') or Path(n).suffix.lower() not in IMG_EXT: continue
+            if n in names: raise ValueError('Trùng tên ảnh: ' + n)
+            names[n] = p
+        return names
     with zipfile.ZipFile(z) as f:
         for x in f.infolist():
             n = Path(x.filename).name
@@ -83,6 +92,45 @@ def parse_srt(p):
         cues.append((seconds(a), seconds(b), text))
     if not cues: raise ValueError('SRT trống hoặc sai định dạng')
     return cues
+
+
+def finish(imgs, bounds, texts, effect, fade):
+    for k in range(1, len(bounds)):
+        if bounds[k] - bounds[k - 1] < MIN_SCENE:
+            raise ValueError(f'Đoạn {k} (ảnh {imgs[k - 1]}) chỉ dài {bounds[k] - bounds[k - 1]}s — kiểm tra lại dữ liệu đầu vào')
+    scenes = []
+    for i, n in enumerate(imgs):
+        fx = CYCLE[i % len(CYCLE)] if effect == 'xoay_vong' else effect
+        if fade: fx = 'fade' if fx == 'none' else fx + '+fade'
+        scenes.append({'scene': i + 1, 'image': n, 'start': fmt(bounds[i]), 'end': fmt(bounds[i + 1]), 'text': ' '.join(texts[i].split()), 'effect': fx})
+    return scenes
+
+
+def auto_scenes_srt(names, srt, total, effect, fade):
+    """Không cần script.txt: lấy mốc đổi ảnh từ tên ảnh (g001-0_0_0-0_0_3.png) hoặc 1 ảnh = 1 câu SRT."""
+    imgs = sorted(names, key=natural); cues = parse_srt(srt)
+    found = [NAME_TIME.fullmatch(Path(n).stem.lower()) for n in imgs]
+    if all(found):
+        secs = [int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) for m in found]
+        begins = [Decimal(0)]
+        for k in range(1, len(imgs)):
+            same = [c[0] for c in cues if int(c[0]) == secs[k]]
+            if same: b = same[0]
+            else:
+                b = min((c[0] for c in cues), key=lambda x: abs(x - secs[k]))
+                if abs(b - secs[k]) > 1: raise ValueError(f'Không có câu SRT nào bắt đầu quanh giây {secs[k]} (ảnh {imgs[k]})')
+            begins.append(b)
+        note = 'mốc đổi ảnh lấy từ tên ảnh + SRT'
+    elif len(imgs) == len(cues):
+        begins = [Decimal(0)] + [c[0] for c in cues[1:]]; note = 'mỗi ảnh một câu SRT'
+    else:
+        raise ValueError(f'Số ảnh ({len(imgs)}) khác số câu SRT ({len(cues)}). Đặt tên ảnh dạng g001-0_0_0-0_0_3.png, hoặc thêm script.txt')
+    edges = [quant(b) for b in begins] + [quant(total)]
+    texts = [' '.join(c[2] for c in cues if edges[i] <= c[0] < edges[i + 1] or (i == 0 and c[0] < edges[1])) for i in range(len(imgs))]
+    return finish(imgs, edges, texts, effect, fade), note
+
+
+def quant(t): return (Decimal(frame(t)) / FPS).quantize(MS, ROUND_HALF_UP)
 
 
 def auto_scenes(names, srt, script, total, effect, fade):
@@ -124,26 +172,18 @@ def auto_scenes(names, srt, script, total, effect, fade):
         near = min(edges, key=lambda e: abs(e - t))
         return near if abs(near - t) <= SNAP else t
 
-    def quant(t): return (Decimal(frame(t)) / FPS).quantize(MS, ROUND_HALF_UP)
-
     bounds = [Decimal(0)] + [quant(snap(tt[min(max(locate(i), 0), len(T) - 1)])) for i in first[1:]] + [quant(total)]
-    for k in range(1, len(bounds)):
-        if bounds[k] - bounds[k - 1] < MIN_SCENE:
-            raise ValueError(f'Đoạn {k} (ảnh {imgs[k - 1]}) chỉ dài {bounds[k] - bounds[k - 1]}s — kiểm tra lại kịch bản/SRT')
-    scenes = []
-    for i, n in enumerate(imgs):
-        fx = CYCLE[i % len(CYCLE)] if effect == 'xoay_vong' else effect
-        if fade: fx = 'fade' if fx == 'none' else fx + '+fade'
-        scenes.append({'scene': i + 1, 'image': n, 'start': fmt(bounds[i]), 'end': fmt(bounds[i + 1]), 'text': ' '.join(segs[i].split()), 'effect': fx})
-    return scenes
+    return finish(imgs, bounds, segs, effect, fade)
 
 
 def plan(z, j, a, srt=None, script=None, effect='none', fade=False):
     if not z or not a: raise ValueError('Cần ZIP ảnh và âm thanh (MP3/WAV)')
     total = duration(a); names = read_names(z)
+    note = ''
     if j: scenes = json.loads(Path(j).read_text(encoding='utf-8-sig')); auto = False
-    elif srt and script: scenes = auto_scenes(names, srt, script, total, effect, fade); auto = True
-    else: raise ValueError('Cần scenes.json, hoặc cả SRT + script.txt để tự tạo timeline')
+    elif srt and script: scenes = auto_scenes(names, srt, script, total, effect, fade); auto = True; note = 'đối chiếu SRT + script.txt'
+    elif srt: scenes, note = auto_scenes_srt(names, srt, total, effect, fade); auto = True
+    else: raise ValueError('Cần scenes.json, hoặc SRT (có thể kèm script.txt) để tự tạo timeline')
     if not isinstance(scenes, list) or not scenes: raise ValueError('JSON phải là danh sách cảnh')
     for cur, nxt in zip(scenes, scenes[1:]):  # khe hở giữa hai cảnh: giữ ảnh trước đến lúc cảnh sau bắt đầu
         try: e, s2 = seconds(cur['end']), seconds(nxt['start'])
@@ -168,30 +208,37 @@ def plan(z, j, a, srt=None, script=None, effect='none', fade=False):
         if frames <= 0: raise ValueError('Cảnh ngắn hơn một frame: ' + n)
         rows.append([ident, n, float(start), float(end), float(end - start), fx]); items.append((n, frames, fx)); prev = end
     if abs(prev - total) > Decimal('0.10'): raise ValueError(f'Timeline kết thúc {prev}s nhưng âm thanh dài {total}s')
-    return rows, items, names, total, (scenes if auto else None)
+    return rows, items, names, total, (scenes if auto else None), note
 
 
-def preview(z, j, a, srt, script, effect, fade):
+def preview(z, folder, j, a, srt, script, effect, fade):
     try:
-        rows, _, _, total, auto = plan(z, j, a, srt, script, effect, fade)
+        rows, _, _, total, auto, note = plan(folder or z, j, a, srt, script, effect, fade)
         msg = f'Hợp lệ: {len(rows)} cảnh; âm thanh {total}s'
         out = None
         if auto:
             out = str(Path(tempfile.mkdtemp(prefix='videosync_')) / 'scenes.json')
             Path(out).write_text(json.dumps(auto, ensure_ascii=False, indent=1), encoding='utf-8')
-            msg += ' — timeline tự tạo từ SRT + script.txt (tải scenes.json bên dưới để chỉnh tay)'
+            msg += f' — timeline tự tạo ({note}); tải scenes.json bên dưới để chỉnh tay'
         return rows, msg, out
     except Exception as e:
         return [], str(e), None
 
 
-def render(z, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress()):
-    _, items, names, _, _ = plan(z, j, a, srt, script, effect, fade)
+def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', progress=gr.Progress()):
+    try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress)
+    except Exception as e: raise gr.Error(f'Không xuất được video: {e}')
+    return out, out
+
+
+def _render(z, folder, j, a, srt, script, effect, fade, burn, res, progress):
+    z = folder or z
+    _, items, names, _, _, _ = plan(z, j, a, srt, script, effect, fade)
     w, h = map(int, res.split('x')); root = Path(tempfile.mkdtemp(prefix='videosync_')); clips = []; a = Path(a).resolve()
-    with zipfile.ZipFile(z) as archive:
+    with (nullcontext() if isinstance(z, (list, tuple)) else zipfile.ZipFile(z)) as archive:
         for i, (n, frames, fx) in enumerate(items):
             progress(i / len(items), desc=f'Cảnh {i + 1}/{len(items)}')
-            src = root / f'img{i}{Path(n).suffix}'; src.write_bytes(archive.read(names[n])); out = root / f'clip{i}.mp4'
+            src = root / f'img{i}{Path(n).suffix}'; src.write_bytes(Path(names[n]).read_bytes() if archive is None else archive.read(names[n])); out = root / f'clip{i}.mp4'
             motion, fading = parse_effect(fx)
             base = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1'
             if motion == 'none': vf = base + f',fps={FPS}'
@@ -219,19 +266,19 @@ def render(z, j, a, srt=None, script=None, effect='none', fade=False, burn=False
 
 def build():
     with gr.Blocks(title='Steven Video Sync V2') as demo:
-        gr.Markdown('# Steven Video Sync V2\nDựng video từ ảnh + giọng đọc — dùng `scenes.json`, hoặc tự tạo timeline từ `SRT` + `script.txt` (1 ảnh = 1 đoạn kịch bản). Không cần AI.')
+        gr.Markdown('# Steven Video Sync V2\nDựng video từ ảnh + giọng đọc — dùng `scenes.json`, hoặc tự tạo timeline từ `SRT` (kèm `script.txt` nếu có). Ảnh: chọn file ZIP hoặc cả thư mục. Không cần AI.')
         with gr.Row():
-            z = gr.File(label='Ảnh ZIP', file_types=['.zip']); a = gr.File(label='Giọng đọc (MP3/WAV)', file_types=['.mp3', '.wav'])
-            j = gr.File(label='scenes.json (tùy chọn)', file_types=['.json']); s = gr.File(label='SRT', file_types=['.srt']); sc = gr.File(label='script.txt', file_types=['.txt'])
+            z = gr.File(label='Ảnh ZIP', file_types=['.zip']); folder = gr.File(label='hoặc Thư mục ảnh', file_count='directory'); a = gr.File(label='Giọng đọc (MP3/WAV)', file_types=['.mp3', '.wav'])
+            j = gr.File(label='scenes.json (tùy chọn)', file_types=['.json']); s = gr.File(label='SRT', file_types=['.srt']); sc = gr.File(label='script.txt (tùy chọn)', file_types=['.txt'])
         with gr.Row():
-            effect = gr.Dropdown([('Không', 'none'), ('Zoom vào', 'zoom_in'), ('Zoom ra', 'zoom_out'), ('Pan trái', 'pan_left'), ('Pan phải', 'pan_right'), ('Pan lên', 'pan_up'), ('Pan xuống', 'pan_down'), ('Xoay vòng', 'xoay_vong')], value='xoay_vong', label='Hiệu ứng (khi tự tạo từ SRT + script)')
-            fade = gr.Checkbox(value=True, label='Fade giữa các cảnh (khi tự tạo từ SRT + script)')
+            effect = gr.Dropdown([('Không', 'none'), ('Zoom vào', 'zoom_in'), ('Zoom ra', 'zoom_out'), ('Pan trái', 'pan_left'), ('Pan phải', 'pan_right'), ('Pan lên', 'pan_up'), ('Pan xuống', 'pan_down'), ('Xoay vòng', 'xoay_vong')], value='xoay_vong', label='Hiệu ứng (khi tự tạo từ SRT)')
+            fade = gr.Checkbox(value=True, label='Fade giữa các cảnh (khi tự tạo từ SRT)')
         check = gr.Button('Kiểm tra / tạo timeline'); status = gr.Textbox(label='Kết quả'); gen = gr.File(label='scenes.json tự tạo')
         table = gr.Dataframe(headers=['Cảnh', 'Ảnh', 'Bắt đầu (s)', 'Kết thúc (s)', 'Thời lượng (s)', 'Hiệu ứng'], interactive=False)
-        check.click(preview, [z, j, a, s, sc, effect, fade], [table, status, gen])
+        check.click(preview, [z, folder, j, a, s, sc, effect, fade], [table, status, gen])
         res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
-        go = gr.Button('Xuất MP4', variant='primary'); output = gr.File(label='Video hoàn chỉnh')
-        go.click(render, [z, j, a, s, sc, effect, fade, burn, res], output)
+        go = gr.Button('Xuất MP4', variant='primary'); player = gr.Video(label='Xem video'); output = gr.File(label='Tải video MP4 về')
+        go.click(render, [z, folder, j, a, s, sc, effect, fade, burn, res], [player, output])
     return demo
 
 
