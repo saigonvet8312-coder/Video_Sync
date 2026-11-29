@@ -31,6 +31,7 @@ GRAIN = {'low': 8, 'mid': 16, 'high': 28}                      # hạt phim / nh
 FOG = {'low': 0.22, 'mid': 0.35, 'high': 0.5}                  # độ đậm sương mù
 EMBERS = {'low': 25, 'mid': 50, 'high': 90}                    # số hạt tàn lửa
 ASH = {'low': 40, 'mid': 90, 'high': 160}                      # số hạt bụi / tro
+DENOISE = {'low': 'highpass=f=70,afftdn=nr=10:nf=-45', 'mid': 'highpass=f=80,afftdn=nr=18:nf=-40', 'high': 'highpass=f=90,afftdn=nr=30:nf=-35'}  # lọc ồn giọng đọc
 LOOP = 20                                                      # giây: lớp phủ lặp liền mạch sau mỗi chu kỳ này
 NAME_TIME = re.compile(r'g\d+[-_](\d+)_(\d+)_(\d+)[-_](\d+)_(\d+)_(\d+)')  # g001-0_0_0-0_0_3 (giờ_phút_giây bắt đầu - kết thúc)
 
@@ -259,6 +260,44 @@ def preview(z, folder, j, a, srt, script, effect, fade):
         return [], str(e), None
 
 
+def shift_srt(src, t0, dur, out):
+    """Cắt SRT theo đoạn xem thử [t0, t0+dur) và dời mốc về 0."""
+    lines = []
+    for st, en, tx in parse_srt(src):
+        a_, b_ = max(Decimal(0), st - Decimal(str(t0))), min(Decimal(str(dur)), en - Decimal(str(t0)))
+        if b_ > a_: lines.append(f'{len(lines) + 1}\n{fmt(a_).replace(".", ",")} --> {fmt(b_).replace(".", ",")}\n{tx}\n')
+    Path(out).write_text('\n'.join(lines), encoding='utf-8')
+
+
+def audio_parts(ai, mi, voice_f, music, fx, loud=''):
+    """Chuỗi lọc âm thanh: giọng (lọc ồn, bass, độ lớn) -> trộn nhạc nền (có thể hạ nhạc khi có giọng) -> chuẩn hoá -> chặn vỡ tiếng."""
+    parts = [f'[{ai}:a]{voice_f or "anull"}[vc]']; last = 'vc'
+    if music:
+        vol = max(0.0, min(100.0, float(fx.get('music_vol') or 20))) / 100
+        parts.append(f'[{mi}:a]volume={vol:.3f}[mus]')
+        if fx.get('duck', True):
+            parts += ['[vc]asplit=2[vm][vs]', '[mus][vs]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=600[duck]',
+                      '[vm][duck]amix=inputs=2:duration=first:dropout_transition=0,volume=2[mix]']
+        else: parts.append('[vc][mus]amix=inputs=2:duration=first:dropout_transition=0,volume=2[mix]')
+        last = 'mix'
+    parts.append(f'[{last}]{loud}alimiter=limit=0.89[aout]')
+    return parts
+
+
+def two_pass_loudnorm(a_in, voice_f, music, fx, norm):
+    """Chuẩn hoá âm lượng 2 lượt: đo bản trộn thật rồi mới áp dụng, nên sát mức mục tiêu hơn 1 lượt."""
+    base = f'loudnorm=I={norm}:TP=-1.5:LRA=11'
+    try:
+        parts = audio_parts(0, 1, voice_f, music, fx, base + ':print_format=json,')
+        r = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-y', *map(str, a_in), '-filter_complex', ';'.join(parts), '-map', '[aout]', '-f', 'null', '-'],
+                           capture_output=True, text=True, errors='replace')
+        d = json.loads(re.search(r'\{[^{}]*"input_i"[^{}]*\}', r.stderr, re.S).group(0))
+        return (f"{base}:measured_I={d['input_i']}:measured_TP={d['input_tp']}:measured_LRA={d['input_lra']}:"
+                f"measured_thresh={d['input_thresh']}:offset={d['target_offset']}:linear=true,aresample=48000,")
+    except Exception:
+        return base + ',aresample=48000,'
+
+
 def make_overlay(root, w, h, seconds, fog, embers, ash):
     """Tạo video nền đen gồm sương mù + tàn lửa + bụi/tro (vẽ bằng code, không cần tải gì). Lặp liền mạch mỗi LOOP giây."""
     import numpy as np
@@ -314,12 +353,12 @@ def make_overlay(root, w, h, seconds, fog, embers, ash):
     return out
 
 
-def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', quality='fast', encoder='auto', progress=gr.Progress(), audio=True, fx=None):
+def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, burn=False, res='1920x1080', quality='fast', encoder='auto', progress=gr.Progress(), audio=True, fx=None, window=None):
     kinds = ['nvenc', 'cpu'] if encoder in ('auto', 'nvenc') and has_nvenc() else ['cpu']
     if encoder == 'nvenc' and kinds == ['cpu']: gr.Info('Không dùng được card NVIDIA (thiếu driver hoặc FFmpeg không hỗ trợ NVENC), chuyển sang CPU.')
     out = None
     for kind in kinds:
-        try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind, progress, audio, fx or {}); break
+        try: out = _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind, progress, audio, fx or {}, window); break
         except Exception as e:
             if kind == 'nvenc': gr.Info('Mã hoá bằng card NVIDIA lỗi, tự chuyển sang CPU.'); continue
             raise gr.Error(f'Không xuất được video: {e}')
@@ -327,28 +366,31 @@ def render(z, folder, j, a, srt=None, script=None, effect='none', fade=False, bu
     return out, gr.update(value=out, interactive=True)
 
 
-def _fx(grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck):
-    return dict(grade=grade, vignette=vignette, grain=grain, fog=fog, embers=embers, ash=ash, blurbg=blurbg, music=music, music_vol=music_vol, duck=duck)
-
-
-def render_audio(z, folder, j, a, srt, script, effect, fade, burn, res, quality, encoder, grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck, progress=gr.Progress()):
-    return render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, encoder, progress, True, _fx(grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck))
-
-
-def render_silent(z, folder, j, a, srt, script, effect, fade, burn, res, quality, encoder, grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck, progress=gr.Progress()):
-    return render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, encoder, progress, False, _fx(grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck))
-
-
-def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind, progress, audio, fx):
+def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind, progress, audio, fx, window=None):
     from PIL import Image
     z = folder or z
     _, items, names, _, _, _ = plan(z, j, a, srt, script, effect, fade)
+    full = [f for _, f, _ in items]; off = [0] * len(items); t0 = 0.0
+    if window:  # xem thử: chỉ dựng đoạn [bắt đầu, bắt đầu + độ dài)
+        total_f = sum(full); length_f = max(FPS, int(round(float(window[1]) * FPS)))
+        f0 = min(max(0, int(round(float(window[0]) * FPS))), max(0, total_f - length_f)); cut, pos = [], 0
+        for nm_, fr_, fx_ in items:
+            lo, hi = max(pos, f0), min(pos + fr_, f0 + length_f)
+            if hi - lo >= 2: cut.append(((nm_, hi - lo, fx_), fr_, lo - pos))
+            pos += fr_
+        if not cut: raise ValueError('Đoạn xem thử nằm ngoài video')
+        items = [c[0] for c in cut]; full = [c[1] for c in cut]; off = [c[2] for c in cut]; t0 = f0 / FPS
+    dur = sum(f for _, f, _ in items) / FPS
     if burn and not srt: raise ValueError('Cần SRT để chèn phụ đề')
     w, h = map(int, res.split('x')); root = Path(tempfile.mkdtemp(prefix='videosync_')); a = Path(a).resolve(); n = len(items)
     music = Path(fx['music']).resolve() if audio and fx.get('music') else None
     grade, vig, grain = GRADES.get(fx.get('grade')), VIGNETTE.get(fx.get('vignette')), GRAIN.get(fx.get('grain'))
     fog, emb, ash = FOG.get(fx.get('fog')), EMBERS.get(fx.get('embers')), ASH.get(fx.get('ash'))
     overlay = bool(fog or emb or ash)
+    dn = DENOISE.get(fx.get('denoise')); bass = float(fx.get('bass') or 0); gain = float(fx.get('gain') or 0)
+    norm = fx.get('norm') if fx.get('norm') in ('-16', '-14') else None
+    voice_f = ','.join(x for x in [dn, f'bass=g={bass:g}:f=70:w=0.6' if bass else '', f'volume={gain:g}dB' if gain else ''] if x)
+    use_afx = bool(audio and (music or voice_f or norm)); aseek = ['-ss', f'{t0:.3f}', '-t', f'{dur:.3f}'] if window else []
     flags = [parse_effect(f_)[1] for _, _, f_ in items]
     starts = [sum(f for _, f, _ in items[:i]) for i in range(n)]
     hb = [0] * n  # nửa độ rộng chuyển cảnh mờ chồng tại ranh giới trước cảnh i (0 = cắt thẳng)
@@ -375,7 +417,7 @@ def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind
                   f'[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[f];[b][f]overlay=(W-w)/2:(H-h)/2,setsar=1')
         if motion == 'none': vf += f',fps={FPS}'
         else:
-            t = f'clip((on-{pre})/{max(1, frames - 1)},0,1)'
+            t = f'clip((on+{off[i]}-{pre})/{max(1, full[i] - 1)},0,1)'
             zoom = {'zoom_in': f'1+0.12*{t}', 'zoom_out': f'1.12-0.12*{t}'}.get(motion, '1.12')
             x = {'pan_left': f'(iw-iw/zoom)*(1-{t})', 'pan_right': f'(iw-iw/zoom)*{t}'}.get(motion, '(iw-iw/zoom)/2')
             y = {'pan_up': f'(ih-ih/zoom)*(1-{t})', 'pan_down': f'(ih-ih/zoom)*{t}'}.get(motion, '(ih-ih/zoom)/2')
@@ -391,15 +433,17 @@ def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind
             ov_path = make_overlay(root, w, h, sum(f for _, f, _ in items) / FPS, fog, emb, ash)
         for done, fut in enumerate(as_completed(futures), 1):
             i, clips[i] = fut.result(); progress(done / n, desc=f'Đã xong {done}/{n} cảnh')
-    if burn: (root / 'subtitle.srt').write_bytes(Path(srt).read_bytes())
+    if burn:
+        if window: shift_srt(srt, t0, dur, root / 'subtitle.srt')
+        else: (root / 'subtitle.srt').write_bytes(Path(srt).read_bytes())
     enc = video_args(kind, quality); output = root / 'output.mp4'
     tail = ['-c:a', 'aac', '-b:a', '192k', '-shortest'] if audio else []
-    if not video_post and not music:  # ghép thẳng, không mã hoá lại
+    if not video_post and not use_afx:  # ghép thẳng, không mã hoá lại
         listing = root / 'concat.txt'; listing.write_text(''.join(f"file '{p.name}'\n" for p in clips))
         args = ['-f', 'concat', '-safe', '0', '-i', listing]
-        args += ['-i', a, '-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-an']
+        args += [*aseek, '-i', a, '-map', '0:v:0', '-map', '1:a:0'] if audio else ['-map', '0:v:0', '-an']
         run(*args, '-c:v', 'copy', *tail, '-movflags', '+faststart', output, cwd=root)
-    else:  # một lượt mã hoá: chuyển cảnh + màu + lớp phủ + vignette + hạt phim + phụ đề + âm thanh/nhạc nền
+    else:  # một lượt mã hoá: chuyển cảnh + màu + lớp phủ + vignette + hạt phim + phụ đề + xử lý âm thanh
         args, parts, step = [], [], 0
         if dissolve:
             args += [x for c in clips for x in ('-i', c)]; ni = n
@@ -428,16 +472,12 @@ def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind
             if burn: add('subtitles=subtitle.srt')
         amap = None
         if audio:
-            args += ['-i', a]; ai = ni; ni += 1; amap = f'{ai}:a:0'
-            if music:
-                args += ['-stream_loop', '-1', '-i', music]; mi = ni; ni += 1
-                vol = max(0.0, min(100.0, float(fx.get('music_vol') or 20))) / 100
-                if fx.get('duck', True):  # nhạc tự nhỏ lại khi có giọng đọc
-                    parts += [f'[{mi}:a]volume={vol:.3f}[mus]', f'[{ai}:a]asplit=2[vm][vs]', '[mus][vs]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=600[duck]',
-                              '[vm][duck]amix=inputs=2:duration=first:dropout_transition=0,volume=2,alimiter=limit=0.95[aout]']
-                else:
-                    parts += [f'[{mi}:a]volume={vol:.3f}[mus]', f'[{ai}:a][mus]amix=inputs=2:duration=first:dropout_transition=0,volume=2,alimiter=limit=0.95[aout]']
-                amap = '[aout]'
+            a_in = [*aseek, '-i', a]
+            if use_afx and music: a_in += ['-stream_loop', '-1', *(['-ss', f'{t0 % float(duration(music)):.3f}'] if window else []), '-i', music]
+            args += a_in; ai = ni; mi = ni + 1; ni += 2 if (use_afx and music) else 1; amap = f'{ai}:a:0'
+            if use_afx:
+                loud = two_pass_loudnorm(a_in, voice_f, music, fx, norm) if norm else ''
+                parts += audio_parts(ai, mi, voice_f, music, fx, loud); amap = '[aout]'
         maps = ['-map', f'[{cur}]' if video_post else '0:v:0'] + (['-map', amap] if audio else ['-an'])
         run(*args, *(['-filter_complex', ';'.join(parts)] if parts else []), *maps, *(enc if video_post else ['-c:v', 'copy']), *tail, '-movflags', '+faststart', output, cwd=root)
     for p in clips + srcs: p.unlink()
@@ -445,6 +485,17 @@ def _render(z, folder, j, a, srt, script, effect, fade, burn, res, quality, kind
 
 
 LEVELS = [('Tắt', 'off'), ('Nhẹ', 'low'), ('Vừa', 'mid'), ('Mạnh', 'high')]
+FX_KEYS = ('grade', 'vignette', 'grain', 'fog', 'embers', 'ash', 'blurbg', 'music', 'music_vol', 'duck', 'denoise', 'bass', 'gain', 'norm')
+BASE_KEYS = ('z', 'folder', 'j', 'a', 'srt', 'script', 'effect', 'fade', 'burn', 'res', 'quality', 'encoder')
+
+
+def export_video(v, audio, progress, window=None):
+    """v: dict giá trị các ô trong giao diện. Dùng chung cho xuất video và xem thử."""
+    res = v['res']
+    if window:  # xem thử: độ phân giải thấp để ra nhanh
+        res = '360x640' if int(res.split('x')[1]) > int(res.split('x')[0]) else '640x360'
+    return render(v['z'], v['folder'], v['j'], v['a'], v['srt'], v['script'], v['effect'], v['fade'], v['burn'], res,
+                  'fast' if window else v['quality'], v['encoder'], progress, audio, {k: v[k] for k in FX_KEYS}, window)
 
 
 def build():
@@ -459,7 +510,7 @@ def build():
         check = gr.Button('Kiểm tra / tạo timeline'); status = gr.Textbox(label='Kết quả'); gen = gr.File(label='scenes.json tự tạo')
         table = gr.Dataframe(headers=['Cảnh', 'Ảnh', 'Bắt đầu (s)', 'Kết thúc (s)', 'Thời lượng (s)', 'Hiệu ứng'], interactive=False)
         check.click(preview, [z, folder, j, a, s, sc, effect, fade], [table, status, gen])
-        with gr.Accordion('Hiệu ứng hình ảnh và âm thanh', open=True):
+        with gr.Accordion('Hiệu ứng hình ảnh', open=True):
             with gr.Row():
                 grade = gr.Dropdown([('Không', 'off'), ('Điện ảnh (xanh ngọc - cam)', 'cinematic'), ('Grimdark (tối, ấm)', 'grimdark'), ('Đen trắng', 'bw'), ('Sepia', 'sepia'), ('Lạnh', 'cool'), ('Ấm', 'warm')], value='off', label='Chỉnh màu')
                 vignette = gr.Dropdown(LEVELS, value='off', label='Vignette (tối viền)')
@@ -467,15 +518,37 @@ def build():
             with gr.Row():
                 fog = gr.Dropdown(LEVELS, value='off', label='Sương mù'); embers = gr.Dropdown(LEVELS, value='off', label='Tàn lửa bay'); ash = gr.Dropdown(LEVELS, value='off', label='Bụi / tro tàn')
                 blurbg = gr.Checkbox(value=False, label='Nền mờ (thay viền đen khi ảnh lệch tỉ lệ)')
+        with gr.Accordion('Âm thanh', open=True):
+            with gr.Row():
+                denoise = gr.Dropdown(LEVELS, value='off', label='Lọc ồn giọng đọc')
+                bass = gr.Slider(0, 20, value=0, step=1, label='Siêu trầm / bass (dB)')
+                gain = gr.Slider(-10, 20, value=0, step=1, label='Độ lớn giọng đọc (dB)')
+                norm = gr.Dropdown([('Tắt', 'off'), ('-16 LUFS (chuẩn YouTube, TikTok)', '-16'), ('-14 LUFS (to hơn)', '-14')], value='off', label='Chuẩn hoá âm lượng')
             with gr.Row():
                 music = gr.File(label='Nhạc nền (MP3/WAV, tùy chọn)', file_types=['.mp3', '.wav']); music_vol = gr.Slider(0, 100, value=20, step=1, label='Âm lượng nhạc nền (%)'); duck = gr.Checkbox(value=True, label='Tự hạ nhạc khi có giọng đọc')
         res = gr.Radio(['1920x1080', '1080x1920', '1280x720'], value='1920x1080', label='Độ phân giải (30 FPS)'); quality = gr.Dropdown([('Nhanh', 'fast'), ('Cân bằng', 'balanced'), ('Đẹp (chậm)', 'best')], value='fast', label='Tốc độ / chất lượng'); encoder = gr.Dropdown([('Tự động (ưu tiên card NVIDIA)', 'auto'), ('CPU', 'cpu'), ('Card NVIDIA (NVENC)', 'nvenc')], value='auto', label='Bộ mã hoá'); burn = gr.Checkbox(label='Chèn phụ đề vào video')
+        comps = dict(z=z, folder=folder, j=j, a=a, srt=s, script=sc, effect=effect, fade=fade, burn=burn, res=res, quality=quality, encoder=encoder, grade=grade, vignette=vignette, grain=grain, fog=fog, embers=embers, ash=ash,
+                     blurbg=blurbg, music=music, music_vol=music_vol, duck=duck, denoise=denoise, bass=bass, gain=gain, norm=norm)
+        pv_start = gr.Number(value=0, label='Xem thử từ giây thứ'); pv_len = gr.Slider(5, 30, value=10, step=1, label='Độ dài đoạn xem thử (giây)')
+        pv_go = gr.Button('XEM THỬ (nhanh, độ phân giải thấp, có đủ hiệu ứng và âm thanh)', variant='primary'); pv_player = gr.Video(label='Xem thử')
         with gr.Row():
             go = gr.Button('Xuất MP4 có âm thanh', variant='primary'); go2 = gr.Button('Xuất MP4 không âm thanh', variant='secondary')
         player = gr.Video(label='Xem video'); output = gr.DownloadButton('Tải video MP4 về máy', variant='primary', interactive=False)
-        ins = [z, folder, j, a, s, sc, effect, fade, burn, res, quality, encoder, grade, vignette, grain, fog, embers, ash, blurbg, music, music_vol, duck]
-        go.click(render_audio, ins, [player, output])
-        go2.click(render_silent, ins, [player, output])
+        inputs = set(comps.values()) | {pv_start, pv_len}
+        pack = lambda d: {k: d[c] for k, c in comps.items()}
+
+        def on_preview(d, progress=gr.Progress()):
+            return export_video(pack(d), True, progress, (d[pv_start] or 0, d[pv_len] or 10))[0]
+
+        def on_export(d, progress=gr.Progress()):
+            return export_video(pack(d), True, progress)
+
+        def on_export_silent(d, progress=gr.Progress()):
+            return export_video(pack(d), False, progress)
+
+        pv_go.click(on_preview, inputs, pv_player)
+        go.click(on_export, inputs, [player, output])
+        go2.click(on_export_silent, inputs, [player, output])
     return demo
 
 

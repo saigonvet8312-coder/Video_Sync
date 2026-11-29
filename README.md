@@ -45,3 +45,13 @@ Cài Inno Setup 6 (miễn phí), đặt `Steven_Video_Sync.iss` cùng thư mục
 - **Nền mờ:** ảnh lệch tỉ lệ khung hình sẽ có nền là chính ảnh đó làm mờ, thay cho viền đen. Ảnh đúng tỉ lệ thì bỏ qua.
 - **Nhạc nền:** chọn file MP3/WAV, chỉnh âm lượng (% so với giọng), tick "tự hạ nhạc khi có giọng đọc" (ducking). Nhạc ngắn hơn video sẽ tự lặp. Nút "Xuất không âm thanh" bỏ cả nhạc nền.
 Các hiệu ứng hình (màu, vignette, hạt, lớp phủ) và phụ đề được xử lý trong một lượt mã hoá cuối nên xuất lâu hơn. Riêng nhạc nền thì hình vẫn ghép thẳng, không mã hoá lại. Thứ tự áp dụng: chỉnh màu, lớp phủ, vignette, hạt phim, phụ đề.
+
+## Xem thử trước khi xuất
+Nút **XEM THỬ** dựng nhanh một đoạn ngắn (5 đến 30 giây, bắt đầu từ giây bạn nhập) ở độ phân giải thấp (640x360 hoặc 360x640), có đủ hiệu ứng hình, phụ đề, nhạc nền và xử lý âm thanh đang chọn. Đổi cài đặt rồi bấm lại để so sánh, ưng mới bấm Xuất. Đoạn xem thử bắt đầu giữa một cảnh thì chuyển động zoom/pan vẫn đúng tiến độ của cảnh đó.
+
+## Xử lý âm thanh
+- **Lọc ồn giọng đọc:** Nhẹ, Vừa, Mạnh (cắt tiếng ù thấp và giảm nhiễu nền). Mạnh quá có thể làm giọng nghe "kim loại".
+- **Siêu trầm (bass):** 0 đến 20 dB, tăng tần số thấp quanh 70 Hz.
+- **Độ lớn giọng đọc:** -10 đến +20 dB.
+- **Chuẩn hoá âm lượng:** -16 LUFS (chuẩn YouTube, TikTok) hoặc -14 LUFS (to hơn). Chuẩn hoá chạy 2 lượt trên bản trộn cuối (giọng + nhạc nền) nên sát mức mục tiêu; luôn có bộ chặn đỉnh để tránh vỡ tiếng.
+Thứ tự: lọc ồn, bass, độ lớn, trộn nhạc nền, chuẩn hoá, chặn đỉnh. Chỉ xử lý âm thanh thì hình vẫn ghép thẳng, không mã hoá lại.
