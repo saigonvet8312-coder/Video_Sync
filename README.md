@@ -1,5 +1,5 @@
 # Steven Video Sync V2
-Windows: cài Python 3.11+ và FFmpeg (ffmpeg, ffprobe trong PATH). Mở terminal tại thư mục này, chạy `pip install -r requirements.txt`, sau đó `python app.py`. Mở địa chỉ localhost được in ra.
+Windows: cài Python 3.11+ và FFmpeg (`winget install Gyan.FFmpeg`), rồi bấm đúp `Chay_App.bat`. Lần đầu file tự tạo môi trường và cài thư viện, sau đó tự mở trình duyệt tại http://127.0.0.1:7860. Chạy tay: `pip install -r requirements.txt` rồi `python app.py`.
 Colab: đưa mã nguồn lên GitHub (repo `Video_Sync`), mở `Steven_Video_Sync_Colab.ipynb` từ GitHub trong Colab, chạy 2 ô theo thứ tự và mở link `gradio.live` được in ra. Link Gradio share là link công khai có thời hạn; không chia sẻ link hoặc upload nội dung nhạy cảm.
 
 ## Luồng làm việc
@@ -31,3 +31,17 @@ test.zip, test.mp3, scenes.json (chế độ JSON) hoặc test.srt + script.txt 
 
 ## Tốc độ xuất
 Ô "Tốc độ / chất lượng": Nhanh (mặc định), Cân bằng, Đẹp (chậm). Các cảnh được dựng song song theo số lõi CPU. Không bật crossfade và không chèn phụ đề thì video ghép thẳng không mã hoá lại nên nhanh nhất; bật crossfade hoặc phụ đề thì mã hoá một lượt cuối.
+
+## Bộ mã hoá (card NVIDIA)
+Ô "Bộ mã hoá": Tự động (mặc định), CPU, hoặc Card NVIDIA (NVENC). Tự động sẽ thử mã hoá nhỏ bằng card NVIDIA, dùng được thì dùng, không thì chạy CPU; nếu card lỗi giữa chừng thì tự chuyển sang CPU. Cần card NVIDIA đời GTX 10 trở lên, driver mới và FFmpeg có NVENC (bản `winget install Gyan.FFmpeg` có sẵn). Zoom/pan và crossfade vẫn tính bằng CPU, card chỉ làm phần mã hoá video nên mức tăng tốc vừa phải. Chưa thử trên máy có card NVIDIA thật.
+
+## Tạo file cài đặt (Windows)
+Cài Inno Setup 6 (miễn phí), đặt `Steven_Video_Sync.iss` cùng thư mục với `app.py` và `Chay_App.bat`, mở file .iss rồi bấm Build > Compile. Kết quả: `Output\Steven_Video_Sync_Setup.exe`. Bộ cài chép app vào `%LOCALAPPDATA%\Steven Video Sync`, tạo shortcut Start Menu/Desktop, kiểm tra Python và FFmpeg. Thư viện Python vẫn được tải ở lần chạy đầu (cần Internet). Chưa chạy thử trên Windows.
+
+## Hiệu ứng hình ảnh và âm thanh (chọn trong giao diện, áp dụng cho cả video)
+- **Chỉnh màu:** Điện ảnh (xanh ngọc - cam), Grimdark (tối, ấm), Đen trắng, Sepia, Lạnh, Ấm.
+- **Vignette** (tối viền), **Hạt phim / nhiễu điện ảnh:** mức Nhẹ, Vừa, Mạnh.
+- **Sương mù, Tàn lửa bay, Bụi / tro tàn:** vẽ bằng code, không cần tải thêm file nào. Lớp phủ lặp liền mạch mỗi 20 giây, trộn kiểu screen lên video (nền đen thì trong suốt). Kích thước hạt tỉ lệ theo độ phân giải.
+- **Nền mờ:** ảnh lệch tỉ lệ khung hình sẽ có nền là chính ảnh đó làm mờ, thay cho viền đen. Ảnh đúng tỉ lệ thì bỏ qua.
+- **Nhạc nền:** chọn file MP3/WAV, chỉnh âm lượng (% so với giọng), tick "tự hạ nhạc khi có giọng đọc" (ducking). Nhạc ngắn hơn video sẽ tự lặp. Nút "Xuất không âm thanh" bỏ cả nhạc nền.
+Các hiệu ứng hình (màu, vignette, hạt, lớp phủ) và phụ đề được xử lý trong một lượt mã hoá cuối nên xuất lâu hơn. Riêng nhạc nền thì hình vẫn ghép thẳng, không mã hoá lại. Thứ tự áp dụng: chỉnh màu, lớp phủ, vignette, hạt phim, phụ đề.
